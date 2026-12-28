@@ -1,0 +1,12 @@
+name: Check published image
+
+# Started by hand: pulls the public image, without signing in, and runs it once.
+on: workflow_dispatch
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: docker run --rm "ghcr.io/${GITHUB_REPOSITORY,,}:latest"

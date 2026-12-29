@@ -14,8 +14,9 @@ price drops. It runs as one small container on Unraid.
   shows the seller's words that decided it. Printed ones are recorded but not emailed. The mark
   repeats what the seller says; it is not proof.
 - **Price history:** every price and sale seen is kept, ready for the buying advice.
-- **English:** Bunjang supplies its own English. For Mercari, each email names the artist, price and
-  signature type in English. Add a Google Translate key to see the title and description in English too.
+- **English:** Bunjang supplies its own English. Mercari titles and descriptions are translated by your
+  own LocalAI server, so nothing is sent to an outside translation service. Alerts are translated
+  before they are sent; everything else is translated in quiet moments.
 
 ## Coming next
 
@@ -55,7 +56,9 @@ These settings stay on your server. Never put them in this repository.
 
 | Setting | Default | What it does |
 |---|---|---|
-| Google Translate Key | none | Shows Mercari listings in English. Stops at 450,000 characters a month, inside Google's free allowance |
+| LocalAI URL | `http://192.168.1.10:8080/v1` | The server that translates Mercari listings. Enter `off` to turn translation off |
+| LocalAI Model | `Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M` | If it is not loaded, the closest one is used |
+| LocalAI Key | none | Only if your LocalAI server asks for one |
 | Top Priority Minutes | 15 | Time between checks for the top-priority members |
 | Other Members Minutes | 30 | Time between checks for everyone else |
 | Daily Summary Hour | 8 | When the daily summary is sent, in your server's time zone |
@@ -72,6 +75,11 @@ in **Repository**.
 then select **Edit** on the container, fill in the email settings and select **Apply**. Fetching the
 template later on would clear the settings you have saved.
 
+**Coming from version 0.2:** LocalAI replaces Google Translate, and the defaults above apply without any
+change. If your LocalAI address differs, select **Edit** on the container, then **Add another Path, Port,
+Variable, Label or Device**, choose **Variable**, and enter `LOCALAI_URL` as the key and your address as
+the value. You can remove the Google Translate Key setting.
+
 ## If something is wrong
 
 Open the container's **Logs**.
@@ -79,6 +87,8 @@ Open the container's **Logs**.
 - **Test email failed:** check the SMTP settings. Alerts wait until email works.
 - **HTTP 403:** the marketplace refused the connection. Pocketwatch rests for an hour after three
   failures, keeps trying, and emails you if a site stays unreachable for six hours.
+- **LocalAI is not answering:** check LocalAI URL. Use the server's network address, not `localhost`.
+  Alerts still arrive, in Japanese, and Pocketwatch tries again every 30 minutes.
 - **Cannot open the database:** the Data folder must be writable by user `nobody`.
 
 ## Develop

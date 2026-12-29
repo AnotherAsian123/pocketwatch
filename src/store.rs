@@ -66,6 +66,10 @@ impl Store {
              CREATE TABLE IF NOT EXISTS passed_over (site TEXT, site_id TEXT, PRIMARY KEY (site, site_id));
              CREATE TABLE IF NOT EXISTS notes (name TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
+        // Added in 0.3.
+        if !db.prepare("SELECT 1 FROM pragma_table_info('listings') WHERE name = 'tries'")?.exists([])? {
+            db.execute_batch("ALTER TABLE listings ADD COLUMN tries INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Self { db })
     }
 
@@ -173,6 +177,24 @@ impl Store {
         tx.commit()
     }
 
+    /// The next listing without English, top priority and newest first: id, title, description.
+    pub fn untranslated(&self) -> Result<Option<(i64, String, String)>> {
+        self.db
+            .query_row(
+                "SELECT id, title, description FROM listings WHERE title_en = '' AND tries < 3 ORDER BY top DESC, first_seen DESC, id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+    }
+
+    /// Saves English text. An empty title counts as a failed try, and three of those are enough.
+    pub fn set_english(&self, id: i64, title: &str, description: &str) -> Result<()> {
+        self.db
+            .execute("UPDATE listings SET title_en = ?, description_en = ?, tries = tries + 1 WHERE id = ?", params![title, description, id])
+            .map(drop)
+    }
+
     /// Listings held: hand-signed, printed, unclear.
     pub fn counts(&self) -> Result<(i64, i64, i64)> {
         self.db.query_row(
@@ -219,6 +241,17 @@ mod tests {
         let waiting = s.waiting(true).unwrap();
         s.mark_sent(&waiting, 6).unwrap();
         assert!(drops(&s).is_empty());
+    }
+
+    #[test]
+    fn translation_gives_up_after_three_tries() {
+        let mut s = Store::open(":memory:").unwrap();
+        s.add(&listing(1000, Status::OnSale), &facts(Mark::Hand, true), 1, false).unwrap();
+        for _ in 0..3 {
+            let (id, ..) = s.untranslated().unwrap().unwrap();
+            s.set_english(id, "", "").unwrap();
+        }
+        assert!(s.untranslated().unwrap().is_none());
     }
 
     #[test]

@@ -160,6 +160,16 @@ pub fn could_match(title: &str) -> bool {
     GROUPS.iter().any(|g| any(&t, g.spellings) || g.members.iter().any(|m| any(&t, m.spellings)))
 }
 
+/// How to write the watched members named in `text`, such as "ジヒョ = Jihyo".
+pub fn glossary(text: &str) -> Vec<String> {
+    let t = normalise(text);
+    let groups = GROUPS.iter().filter(|g| any(&t, g.spellings));
+    groups
+        .flat_map(|g| g.members)
+        .flat_map(|m| m.spellings.iter().filter(|s| !s.is_ascii() && mentions(&t, s)).map(|s| format!("{s} = {}", m.name)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +187,11 @@ mod tests {
         assert_eq!(identify("パク・ジヒョン俳優 サイン入りチェキ", "").group, None);
         assert!(identify("레드벨벳 싸인 폴라", "조이현").members.is_empty());
         assert!(!mentions("sanae", "sana"));
+    }
+
+    #[test]
+    fn lists_names_for_the_translator() {
+        assert_eq!(glossary("TWICE ジヒョ チェキ"), ["ジヒョ = Jihyo"]);
     }
 
     #[test]

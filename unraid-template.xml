@@ -14,6 +14,8 @@
 
     Each polaroid is marked hand-signed, printed or unclear, using the seller's own title and description. Printed ones are recorded but not emailed.
 
+    Mercari listings are translated into English by your own LocalAI server. Bunjang supplies its own English.
+
     TO START: fill in the SMTP settings and Email To below. A test email arrives when they work. The first look through both marketplaces is recorded without alerts.
 
     COMING NEXT
@@ -31,7 +33,9 @@
   <Config Name="SMTP Host" Target="SMTP_HOST" Default="smtp.gmail.com" Mode="" Description="Your email provider's outgoing mail server. For Gmail: smtp.gmail.com." Type="Variable" Display="always" Required="false" Mask="false">smtp.gmail.com</Config>
   <Config Name="SMTP User" Target="SMTP_USER" Default="" Mode="" Description="The sign-in name for sending, usually your full email address." Type="Variable" Display="always" Required="false" Mask="false"/>
   <Config Name="SMTP Password" Target="SMTP_PASSWORD" Default="" Mode="" Description="For Gmail, use an app password, not your normal password." Type="Variable" Display="always" Required="false" Mask="true"/>
-  <Config Name="Google Translate Key" Target="GOOGLE_TRANSLATE_KEY" Default="" Mode="" Description="Optional. A Google Cloud Translation API key, used to show Mercari listings in English. Stops at 450,000 characters a month, inside Google's free allowance." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="LocalAI URL" Target="LOCALAI_URL" Default="http://192.168.1.10:8080/v1" Mode="" Description="Your LocalAI server, used to translate Mercari listings into English. Use the server's network address and LocalAI's port, ending in /v1. Enter off to turn translation off." Type="Variable" Display="always" Required="false" Mask="false">http://192.168.1.10:8080/v1</Config>
+  <Config Name="LocalAI Model" Target="LOCALAI_MODEL" Default="Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M" Mode="" Description="If this model is not loaded, the closest one LocalAI reports is used." Type="Variable" Display="advanced" Required="false" Mask="false">Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M</Config>
+  <Config Name="LocalAI Key" Target="LOCALAI_KEY" Default="" Mode="" Description="Only if your LocalAI server asks for one." Type="Variable" Display="advanced" Required="false" Mask="true"/>
   <Config Name="SMTP Port" Target="SMTP_PORT" Default="587" Mode="" Description="Usually 587 for starttls, or 465 for tls." Type="Variable" Display="advanced" Required="false" Mask="false">587</Config>
   <Config Name="SMTP Security" Target="SMTP_SECURITY" Default="starttls" Mode="" Description="starttls, tls or none." Type="Variable" Display="advanced" Required="false" Mask="false">starttls</Config>
   <Config Name="SMTP From" Target="SMTP_FROM" Default="" Mode="" Description="The sender address, if it differs from SMTP User." Type="Variable" Display="advanced" Required="false" Mask="false"/>

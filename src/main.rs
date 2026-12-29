@@ -66,6 +66,9 @@ const REST: Duration = Duration::from_secs(60 * MINUTE);
 /// The owner is told once a site has failed for this long.
 const TELL_AFTER: Duration = Duration::from_secs(6 * 60 * MINUTE);
 
+/// The model Hana uses. If it is not loaded, the closest one is used.
+const MODEL: &str = "Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M";
+
 const MERCARI: &str = "Mercari Japan";
 const BUNJANG: &str = "Bunjang";
 
@@ -231,9 +234,9 @@ impl Watcher {
         let recent = l.listed_at.is_none_or(|t| now() - t < NEW_FOR);
         let alert = !first && recent && l.status == Status::OnSale && mark != Mark::Printed;
         let mut title_en = l.title_en.clone();
-        // Only what will be emailed is translated, which keeps within the free allowance.
+        // Alerts are translated before they go out. Everything else waits for a quiet moment.
         if alert && title_en.is_empty() {
-            if let Some(english) = self.translator.english(&self.agent, &self.store, &l.title, &description) {
+            if let Some(english) = self.translator.english(&l.title, &description) {
                 (title_en, description_en) = english;
             }
         }
@@ -258,6 +261,24 @@ impl Watcher {
             println!("{} alerts sent", alerts.len());
         }
         Ok(())
+    }
+
+    /// Translates one listing that has no English yet. Returns whether there was one to do.
+    fn translate_one(&self) -> bool {
+        if !self.translator.ready() {
+            return false;
+        }
+        let result = self.store.untranslated().and_then(|next| {
+            let Some((id, title, description)) = next else { return Ok(false) };
+            match self.translator.english(&title, &description) {
+                Some((t, d)) => self.store.set_english(id, &t, &d).map(|()| true),
+                None => Ok(false),
+            }
+        });
+        result.unwrap_or_else(|e| {
+            println!("Could not translate: database: {e}");
+            false
+        })
     }
 
     /// Sends the daily summary once the hour has come, at most once a day.
@@ -295,7 +316,10 @@ fn start() -> Result<(), String> {
     let folder = setting("DATA_DIR", "/data");
     let store = Store::open(&format!("{folder}/pocketwatch.db"))
         .map_err(|e| format!("cannot open the database in {folder}: {e}. Check that the folder exists and that user 99 (nobody) can write to it"))?;
-    let key = setting("GOOGLE_TRANSLATE_KEY", "");
+    // The same server and model as Hana. LOCALAI_URL=off turns translation off.
+    let url = setting("LOCALAI_URL", "http://192.168.1.10:8080/v1");
+    let url = if url.eq_ignore_ascii_case("off") { "" } else { &url };
+    let translator = Translator::new(url, &setting("LOCALAI_KEY", "not-needed"), &setting("LOCALAI_MODEL", MODEL));
 
     println!("Pocketwatch {}, local time {}", env!("CARGO_PKG_VERSION"), jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M %Z"));
     match &mailer {
@@ -311,15 +335,13 @@ fn start() -> Result<(), String> {
         }
         Some(_) => {}
     }
-    if key.is_empty() {
-        println!("No translation key, so Mercari listings are shown in Japanese beside an English summary.");
-    }
+    println!("{}", translator.check());
 
     let mut w = Watcher {
         agent: web::agent(),
         mercari: mercari::Client::new(),
         store,
-        translator: Translator { key: Some(key).filter(|k| !k.is_empty()) },
+        translator,
         mailer: mailer.map(|(m, _)| m),
         health: HashMap::new(),
     };
@@ -343,6 +365,8 @@ fn start() -> Result<(), String> {
         } else if let Some(s) = queue.pop_front() {
             w.run(&[s]);
             queue.is_empty()
+        } else if w.translate_one() {
+            false
         } else {
             sleep(Duration::from_secs(20));
             false

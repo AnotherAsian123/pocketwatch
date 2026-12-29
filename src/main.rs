@@ -1,9 +1,26 @@
-//! Step 1: check that Mercari Japan and Bunjang listings can be read from this machine.
+//! Pocketwatch: watches Mercari Japan and Bunjang for signed K-pop polaroids and emails its owner.
+mod artists;
 mod bunjang;
+mod judge;
+mod mail;
 mod mercari;
+mod store;
+mod translate;
+mod web;
 
-use serde_json::Value;
-use std::{process::ExitCode, thread::sleep, time::Duration};
+use artists::GROUPS;
+use judge::Mark;
+use mail::{Mailer, Settings};
+use std::{
+    collections::{HashMap, VecDeque},
+    env,
+    process::ExitCode,
+    sync::{atomic::AtomicBool, Arc},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use store::{Facts, Store};
+use translate::Translator;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Status {
@@ -13,144 +30,348 @@ pub enum Status {
     Unknown,
 }
 
+impl Status {
+    pub fn code(self) -> &'static str {
+        match self {
+            Status::OnSale => "on sale",
+            Status::Reserved => "reserved",
+            Status::Sold => "sold",
+            Status::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Listing {
+    pub site: &'static str,
     pub id: String,
+    pub url: String,
     pub title: String,
+    pub title_en: String,
     pub price: u64,
     pub currency: &'static str,
     pub status: Status,
-    pub photo: Option<String>,
-    pub url: String,
+    pub photo: String,
+    pub listed_at: Option<i64>,
 }
 
-/// Both sites send some numbers as text.
-pub fn number(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())
+const MINUTE: u64 = 60;
+/// Full sweeps also read sold listings and older pages.
+const SWEEP: Duration = Duration::from_secs(6 * 60 * MINUTE);
+/// A listing older than this that turns up late is recorded without an email.
+const NEW_FOR: i64 = 3 * 24 * 60 * 60;
+/// After this many failures in a row a site is left alone for a while.
+const FAILURES: u32 = 3;
+const REST: Duration = Duration::from_secs(60 * MINUTE);
+/// The owner is told once a site has failed for this long.
+const TELL_AFTER: Duration = Duration::from_secs(6 * 60 * MINUTE);
+
+const MERCARI: &str = "Mercari Japan";
+const BUNJANG: &str = "Bunjang";
+
+struct Search {
+    site: &'static str,
+    words: String,
+    sold: bool,
+    pages: u32,
 }
 
-pub fn read_text(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<String, String> {
-    let mut response = response.map_err(|e| format!("request failed: {e}"))?;
-    let code = response.status().as_u16();
-    let text = response.body_mut().read_to_string().map_err(|e| format!("could not read reply: {e}"))?;
-    let start: String = text.chars().take(200).collect();
-    if code != 200 {
-        return Err(format!("HTTP {code}: {start}"));
-    }
-    Ok(text)
+/// How a site has been answering.
+#[derive(Default)]
+struct Health {
+    failures: u32,
+    failing_since: Option<Instant>,
+    rest_until: Option<Instant>,
+    told: bool,
 }
 
-pub fn read_json(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, String> {
-    serde_json::from_str(&read_text(response)?).map_err(|e| format!("reply was not JSON: {e}"))
+struct Watcher {
+    agent: ureq::Agent,
+    mercari: mercari::Client,
+    store: Store,
+    translator: Translator,
+    mailer: Option<Mailer>,
+    health: HashMap<&'static str, Health>,
 }
 
-/// Judges by title alone whether a listing is a hand-signed Jihyo polaroid.
-fn looks_signed(title: &str) -> bool {
-    let mut t = title.to_lowercase();
-    // "Fansign event" and "printed autograph" mention signing without the item being signed.
-    for misleading in ["サイン会", "プリントサイン", "印刷サイン", "사인회", "싸인회"] {
-        t = t.replace(misleading, "");
-    }
-    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
-    has(&["ジヒョ", "지효", "jihyo"])
-        && !has(&["ジヒョン", "지효진"])
-        && has(&["サイン", "싸인", "사인", "친필", "싸폴", "signed", "autograph"])
-        && has(&["ポラ", "チェキ", "폴라", "싸폴", "polaroid"])
+fn setting(name: &str, default: &str) -> String {
+    env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).unwrap_or_else(|| default.into())
 }
 
-fn report(label: &str, result: Result<Vec<Listing>, String>) -> bool {
-    println!("\n== {label}");
-    match result {
-        Err(e) => {
-            println!("   FAILED: {e}");
-            false
+fn number_setting(name: &str, default: u64, least: u64, most: u64) -> Result<u64, String> {
+    let v = setting(name, &default.to_string());
+    v.parse().ok().filter(|n| (least..=most).contains(n)).ok_or(format!("{name} must be a number from {least} to {most}, not {v}"))
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+fn top_searches() -> Vec<Search> {
+    let mut all = vec![];
+    for g in GROUPS {
+        for m in g.members.iter().filter(|m| m.top) {
+            let (japanese, korean) = (m.spellings[0], m.spellings[1]);
+            all.push(Search { site: MERCARI, words: format!("{} {japanese} サイン チェキ", g.japanese_search), sold: false, pages: 1 });
+            all.push(Search { site: BUNJANG, words: format!("{} {korean} 싸인 폴라", g.korean_search), sold: false, pages: 1 });
         }
-        Ok(found) => {
-            let count = |s| found.iter().filter(|l| l.status == s).count();
-            println!(
-                "   {} listings: {} on sale, {} reserved, {} sold, {} unknown; {} with a photo",
-                found.len(),
-                count(Status::OnSale),
-                count(Status::Reserved),
-                count(Status::Sold),
-                count(Status::Unknown),
-                found.iter().filter(|l| l.photo.is_some()).count()
-            );
-            let signed: Vec<_> = found.iter().filter(|l| looks_signed(&l.title)).collect();
-            println!("   {} look like signed Jihyo polaroids", signed.len());
-            for l in signed.iter().take(8) {
-                println!("   [{:?}] {} {}  {}\n      {}", l.status, l.price, l.currency, l.title, l.url);
-                if let Some(photo) = &l.photo {
-                    println!("      photo: {photo}");
-                }
+    }
+    all
+}
+
+/// One search per group finds every member, which is far lighter than one per member.
+fn group_searches(sweep: bool) -> Vec<Search> {
+    let mut all = vec![];
+    for g in GROUPS {
+        for item in ["チェキ", "ポラ"] {
+            let words = format!("{} サイン {item}", g.japanese_search);
+            all.push(Search { site: MERCARI, words: words.clone(), sold: false, pages: if sweep { 5 } else { 1 } });
+            if sweep {
+                all.push(Search { site: MERCARI, words, sold: true, pages: 3 });
             }
-            !found.is_empty()
         }
+        all.push(Search { site: BUNJANG, words: format!("{} 싸인 폴라", g.korean_search), sold: false, pages: 1 });
+    }
+    all
+}
+
+impl Watcher {
+    fn run(&mut self, searches: &[Search]) {
+        for s in searches {
+            let health = self.health.entry(s.site).or_default();
+            if health.rest_until.is_some_and(|t| Instant::now() < t) {
+                continue;
+            }
+            match self.search(s) {
+                Ok(()) => {
+                    if self.health.insert(s.site, Health::default()).is_some_and(|h| h.told) {
+                        self.tell(&format!("{} is answering again", s.site), "Pocketwatch can read it again and has carried on.");
+                    }
+                }
+                Err(e) => self.failed(s, &e),
+            }
+        }
+    }
+
+    fn failed(&mut self, s: &Search, error: &str) {
+        println!("{}: search \"{}\" failed: {error}", s.site, s.words);
+        let h = self.health.entry(s.site).or_default();
+        h.failures += 1;
+        let since = *h.failing_since.get_or_insert_with(Instant::now);
+        if h.failures < FAILURES {
+            return;
+        }
+        h.failures = 0;
+        h.rest_until = Some(Instant::now() + REST);
+        println!("{}: leaving it alone for an hour", s.site);
+        if !h.told && since.elapsed() >= TELL_AFTER {
+            h.told = true;
+            self.tell(
+                &format!("{} has stopped answering", s.site),
+                &format!("Pocketwatch has not been able to read {} for several hours. It will keep trying every hour.\nLast error: {error}", s.site),
+            );
+        }
+    }
+
+    fn tell(&self, subject: &str, text: &str) {
+        println!("{subject}. {text}");
+        if let Some(Err(e)) = self.mailer.as_ref().map(|m| m.send_note(subject, text)) {
+            println!("Email failed: {e}");
+        }
+    }
+
+    fn search(&mut self, s: &Search) -> Result<(), String> {
+        let found = match s.site {
+            MERCARI => self.mercari.search(&self.agent, &s.words, s.sold, s.pages)?,
+            _ => bunjang::search(&self.agent, &s.words)?,
+        };
+        // The first time a search runs, everything it finds is old news.
+        let done = format!("searched {} {} {}", s.site, s.sold, s.words);
+        let first = self.store.note(&done).is_none();
+        let mut added = 0;
+        for l in &found {
+            added += u32::from(self.take(l, first)?);
+        }
+        if first {
+            self.store.set_note(&done, "yes");
+        }
+        if added > 0 {
+            println!("{}: \"{}\"{}: {added} added", s.site, s.words, if s.sold { " (sold)" } else { "" });
+        }
+        Ok(())
+    }
+
+    /// Records one search result. Returns whether it was added.
+    fn take(&mut self, l: &Listing, first: bool) -> Result<bool, String> {
+        let db = |e: rusqlite::Error| format!("database: {e}");
+        if self.store.update(l, now()).map_err(db)? {
+            return Ok(false);
+        }
+        if !judge::is_signed_polaroid(&l.title) || !artists::could_match(&l.title) || self.store.is_passed_over(l).map_err(db)? {
+            return Ok(false);
+        }
+        let read = match l.site {
+            MERCARI => self.mercari.description(&self.agent, &l.id).map(|d| (d, String::new())),
+            _ => bunjang::description(&self.agent, &l.id),
+        };
+        let (description, mut description_en) = match read {
+            // Taken down since the search.
+            Err(e) if e.starts_with("HTTP 404") => {
+                self.store.pass_over(l).map_err(db)?;
+                return Ok(false);
+            }
+            other => other?,
+        };
+        let who = artists::identify(&l.title, &description);
+        let Some(group) = who.group else {
+            self.store.pass_over(l).map_err(db)?;
+            return Ok(false);
+        };
+        let (mark, evidence) = judge::judge(&l.title, &description);
+        let recent = l.listed_at.is_none_or(|t| now() - t < NEW_FOR);
+        let alert = !first && recent && l.status == Status::OnSale && mark != Mark::Printed;
+        let mut title_en = l.title_en.clone();
+        // Only what will be emailed is translated, which keeps within the free allowance.
+        if alert && title_en.is_empty() {
+            if let Some(english) = self.translator.english(&self.agent, &self.store, &l.title, &description) {
+                (title_en, description_en) = english;
+            }
+        }
+        let l = Listing { title_en, url: l.url.clone(), id: l.id.clone(), title: l.title.clone(), photo: l.photo.clone(), ..*l };
+        let facts = Facts { group, members: who.members, top: who.top, mark, evidence, description, description_en };
+        self.store.add(&l, &facts, now(), alert).map_err(db)?;
+        Ok(true)
+    }
+
+    /// Sends waiting alerts. Any that fail stay waiting for the next try.
+    fn send(&mut self, digest: bool) -> Result<(), String> {
+        let alerts = self.store.waiting(!digest).map_err(|e| e.to_string())?;
+        // Many alerts at once are split so no email grows too long.
+        for batch in alerts.chunks(40) {
+            match &self.mailer {
+                Some(m) => m.send_alerts(digest, batch)?,
+                None => println!("Email is not set up. {}", mail::compose(digest, batch).1),
+            }
+            self.store.mark_sent(batch, now()).map_err(|e| e.to_string())?;
+        }
+        if !alerts.is_empty() {
+            println!("{} alerts sent", alerts.len());
+        }
+        Ok(())
+    }
+
+    /// Sends the daily summary once the hour has come, at most once a day.
+    fn digest(&mut self, hour: u64) {
+        let here = jiff::ZonedDateTime::now();
+        let today = here.date().to_string();
+        if (here.hour() as u64) < hour || self.store.note("digest").as_deref() == Some(&today) {
+            return;
+        }
+        match self.send(true) {
+            Ok(()) => self.store.set_note("digest", &today),
+            Err(e) => println!("Daily summary failed, will try again: {e}"),
+        }
+    }
+}
+
+fn mailer() -> Result<Option<(Mailer, String)>, String> {
+    let (host, to) = (setting("SMTP_HOST", ""), setting("EMAIL_TO", ""));
+    if host.is_empty() || to.is_empty() {
+        return Ok(None);
+    }
+    let security = setting("SMTP_SECURITY", "starttls").to_lowercase();
+    let port = number_setting("SMTP_PORT", if security == "tls" { 465 } else { 587 }, 1, 65535)? as u16;
+    let user = setting("SMTP_USER", "");
+    let from = setting("SMTP_FROM", if user.contains('@') { &user } else { &to });
+    let summary = format!("{host} {port} {user} {from} {to}");
+    Ok(Some((Mailer::new(&Settings { host, port, security, user, password: setting("SMTP_PASSWORD", ""), from, to })?, summary)))
+}
+
+fn start() -> Result<(), String> {
+    let top_every = Duration::from_secs(number_setting("TOP_MINUTES", 15, 5, 1440)? * MINUTE);
+    let other_every = Duration::from_secs(number_setting("OTHER_MINUTES", 30, 5, 1440)? * MINUTE);
+    let digest_hour = number_setting("DIGEST_HOUR", 8, 0, 23)?;
+    let mailer = mailer()?;
+    let folder = setting("DATA_DIR", "/data");
+    let store = Store::open(&format!("{folder}/pocketwatch.db"))
+        .map_err(|e| format!("cannot open the database in {folder}: {e}. Check that the folder exists and that user 99 (nobody) can write to it"))?;
+    let key = setting("GOOGLE_TRANSLATE_KEY", "");
+
+    println!("Pocketwatch {}, local time {}", env!("CARGO_PKG_VERSION"), jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M %Z"));
+    match &mailer {
+        None => println!("Email is not set up, so alerts will appear only in this log. Set SMTP_HOST and EMAIL_TO."),
+        Some((m, summary)) if store.note("greeted").as_deref() != Some(summary) => {
+            match m.send_note("Pocketwatch is running", "Your email settings work. The first look through both marketplaces is recorded without alerts. After that you will hear about new polaroids and price drops.") {
+                Ok(()) => {
+                    println!("Test email sent");
+                    store.set_note("greeted", summary);
+                }
+                Err(e) => println!("Test email failed: {e}. Check the SMTP settings. Alerts will wait until email works."),
+            }
+        }
+        Some(_) => {}
+    }
+    if key.is_empty() {
+        println!("No translation key, so Mercari listings are shown in Japanese beside an English summary.");
+    }
+
+    let mut w = Watcher {
+        agent: web::agent(),
+        mercari: mercari::Client::new(),
+        store,
+        translator: Translator { key: Some(key).filter(|k| !k.is_empty()) },
+        mailer: mailer.map(|(m, _)| m),
+        health: HashMap::new(),
+    };
+    let (mut top_due, mut other_due, mut sweep_due) = (Instant::now(), Instant::now(), Instant::now());
+    // Group searches wait here and run one at a time, so that a long sweep never holds up the top priority.
+    let mut queue = VecDeque::new();
+    loop {
+        let t = Instant::now();
+        if t >= other_due && queue.is_empty() {
+            let sweep = t >= sweep_due;
+            queue.extend(group_searches(sweep));
+            other_due = t + other_every;
+            if sweep {
+                sweep_due = t + SWEEP;
+            }
+        }
+        let finished = if t >= top_due {
+            w.run(&top_searches());
+            top_due = t + top_every;
+            true
+        } else if let Some(s) = queue.pop_front() {
+            w.run(&[s]);
+            queue.is_empty()
+        } else {
+            sleep(Duration::from_secs(20));
+            false
+        };
+        if let Err(e) = w.send(false) {
+            println!("Email failed, will try again: {e}");
+            sleep(Duration::from_secs(MINUTE));
+        }
+        if finished {
+            if let Ok((hand, printed, unclear)) = w.store.counts() {
+                println!("{} Checked. Held: {hand} hand-signed, {printed} printed, {unclear} unclear", jiff::ZonedDateTime::now().strftime("%H:%M"));
+            }
+        }
+        w.digest(digest_hour);
     }
 }
 
 fn main() -> ExitCode {
-    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_global(Some(Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .user_agent(concat!("pocketwatch/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
-    let pause = || sleep(Duration::from_secs(3));
-    let mercari = mercari::Client::new();
-    let (mut mercari_ok, mut bunjang_ok) = (false, false);
-
-    for keyword in ["ジヒョ サイン ポラ", "ジヒョ サイン チェキ"] {
-        for sold in [false, true] {
-            let state = if sold { "sold" } else { "on sale" };
-            mercari_ok |= report(&format!("Mercari Japan, {state}: {keyword}"), mercari.search(&agent, keyword, sold));
-            pause();
+    // Stop at once when the container is stopped; the database is safe to interrupt.
+    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        if let Err(e) = signal_hook::flag::register_conditional_shutdown(signal, 0, Arc::new(AtomicBool::new(true))) {
+            println!("Could not listen for stop signals: {e}");
         }
     }
-    for keyword in ["지효 폴라로이드", "지효 싸인 폴라", "지효 사인 폴라", "지효 싸폴"] {
-        bunjang_ok |= report(&format!("Bunjang: {keyword}"), bunjang::search(&agent, keyword));
-        pause();
-    }
-
-    let word = |ok| if ok { "PASS" } else { "FAIL" };
-    println!("\nMercari Japan: {}\nBunjang: {}", word(mercari_ok), word(bunjang_ok));
-    if mercari_ok && bunjang_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn reads_mercari_listing() {
-        let v = json!({"items": [{"id": "m1", "name": "a", "price": "5000", "status": "ITEM_STATUS_TRADING", "thumbnails": ["p"]}]});
-        let l = mercari::parse(&v).unwrap();
-        assert_eq!((l[0].price, l[0].status), (5000, Status::Reserved));
-    }
-
-    #[test]
-    fn reads_bunjang_listing_split_across_chunks() {
-        let html = r#"<script>self.__next_f.push([1,"{\"totalElements\":1,\"data\":[{\"pid\":7,\"name\":\"지효\",\"pri"])</script><script>self.__next_f.push([1,"ce\":70000,\"status\":\"SOLD_OUT\",\"productImage\":\"x_w{res}.jpg\"}]}"])</script>"#;
-        let l = bunjang::parse(html).unwrap();
-        assert_eq!((l.len(), l[0].price, l[0].status), (1, 70000, Status::Sold));
-        assert_eq!(l[0].photo.as_deref(), Some("x_w840.jpg"));
-    }
-
-    #[test]
-    fn tells_signed_from_printed_or_event_items() {
-        assert!(looks_signed("TWICE ジヒョ 直筆サイン入り ソロポラ"));
-        assert!(looks_signed("트와이스 지효 친필 사인 폴라로이드 양도"));
-        assert!(!looks_signed("TWICE yizhiyu 上海サイン会当選者限定ポラ風トレカ ジヒョ"));
-        assert!(!looks_signed("プリントサイン入りポラ６点(TWICE/ジヒョ)"));
-        assert!(!looks_signed("パク・ジヒョン俳優 サイン入りチェキ"));
-    }
-
-    #[test]
-    fn unexpected_reply_is_an_error() {
-        assert!(mercari::parse(&json!({})).is_err());
-        assert!(bunjang::parse("<html></html>").is_err());
+    match start() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            println!("Pocketwatch cannot start: {e}");
+            ExitCode::FAILURE
+        }
     }
 }

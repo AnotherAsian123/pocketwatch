@@ -8,23 +8,34 @@
   <Support>https://github.com/AnotherAsian123/pocketwatch/issues</Support>
   <Project>https://github.com/AnotherAsian123/pocketwatch</Project>
   <Overview>
-    Pocketwatch watches Mercari Japan and Bunjang for signed K-pop polaroids and will advise you when to buy.
+    Pocketwatch watches Mercari Japan and Bunjang for signed K-pop polaroids and emails you about new listings and price drops.
 
-    THIS VERSION is a connection test. It searches both marketplaces for Jihyo of TWICE once, writes what it found to the log, and stops. That is normal. Open the log: the last two lines say PASS or FAIL for each marketplace.
+    It follows TWICE, Red Velvet, Oh My Girl, WJSN and STAYC. Jihyo, Joy, Hyojung, Seola and Sieun are checked every 15 minutes and emailed straight away. Other members are checked every 30 minutes and arrive in one daily summary.
+
+    Each polaroid is marked hand-signed, printed or unclear, using the seller's own title and description. Printed ones are recorded but not emailed.
+
+    TO START: fill in the SMTP settings and Email To below. A test email arrives when they work. The first look through both marketplaces is recorded without alerts.
 
     COMING NEXT
-    - Emails when a polaroid is listed or its price drops
-    - Hand-signed and printed signatures told apart
-    - Japanese and Korean listings shown in English
     - A web page to view and correct each polaroid's details
     - Buying advice based on past prices
-
-    This version needs no ports, folders or settings.
   </Overview>
   <Category>Tools: Status:Beta</Category>
   <WebUI/>
   <TemplateURL>https://raw.githubusercontent.com/AnotherAsian123/pocketwatch/main/unraid-template.xml</TemplateURL>
   <Icon/>
-  <ExtraParams/>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
   <PostArgs/>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/pocketwatch" Mode="rw" Description="Where the database is kept." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/pocketwatch</Config>
+  <Config Name="Email To" Target="EMAIL_TO" Default="" Mode="" Description="The address that receives the alerts." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="SMTP Host" Target="SMTP_HOST" Default="smtp.gmail.com" Mode="" Description="Your email provider's outgoing mail server. For Gmail: smtp.gmail.com." Type="Variable" Display="always" Required="false" Mask="false">smtp.gmail.com</Config>
+  <Config Name="SMTP User" Target="SMTP_USER" Default="" Mode="" Description="The sign-in name for sending, usually your full email address." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="SMTP Password" Target="SMTP_PASSWORD" Default="" Mode="" Description="For Gmail, use an app password, not your normal password." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Google Translate Key" Target="GOOGLE_TRANSLATE_KEY" Default="" Mode="" Description="Optional. A Google Cloud Translation API key, used to show Mercari listings in English. Stops at 450,000 characters a month, inside Google's free allowance." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="SMTP Port" Target="SMTP_PORT" Default="587" Mode="" Description="Usually 587 for starttls, or 465 for tls." Type="Variable" Display="advanced" Required="false" Mask="false">587</Config>
+  <Config Name="SMTP Security" Target="SMTP_SECURITY" Default="starttls" Mode="" Description="starttls, tls or none." Type="Variable" Display="advanced" Required="false" Mask="false">starttls</Config>
+  <Config Name="SMTP From" Target="SMTP_FROM" Default="" Mode="" Description="The sender address, if it differs from SMTP User." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Top Priority Minutes" Target="TOP_MINUTES" Default="15" Mode="" Description="Minutes between checks for the top-priority members. At least 5." Type="Variable" Display="advanced" Required="false" Mask="false">15</Config>
+  <Config Name="Other Members Minutes" Target="OTHER_MINUTES" Default="30" Mode="" Description="Minutes between checks for everyone else. At least 5." Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
+  <Config Name="Daily Summary Hour" Target="DIGEST_HOUR" Default="8" Mode="" Description="The hour, 0 to 23 in your server's time zone, when the daily summary is sent." Type="Variable" Display="advanced" Required="false" Mask="false">8</Config>
 </Container>

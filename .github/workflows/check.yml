@@ -1,6 +1,6 @@
 name: Check published image
 
-# Started by hand: pulls the public image, without signing in, and runs it once.
+# Started by hand: pulls the public image, without signing in, and shows its first minute of log.
 on: workflow_dispatch
 
 permissions: {}
@@ -9,4 +9,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - run: docker run --rm "ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+      - run: |
+          docker run -d --name pocketwatch --tmpfs /data:uid=99,gid=100 "ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+          sleep 60
+          docker logs pocketwatch
+          test "$(docker inspect --format '{{.State.Running}}' pocketwatch)" = true

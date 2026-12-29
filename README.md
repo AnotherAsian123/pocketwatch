@@ -1,5 +1,7 @@
 # Pocketwatch
 
+<img src="icon.png" width="128" alt="The Pocketwatch icon: a signed polaroid in a bowler hat and monocle">
+
 Watches Mercari Japan and Bunjang for signed K-pop polaroids and emails you about new listings and
 price drops. It runs as one small container on Unraid.
 
@@ -80,6 +82,14 @@ change. If your LocalAI address differs, select **Edit** on the container, then 
 Variable, Label or Device**, choose **Variable**, and enter `LOCALAI_URL` as the key and your address as
 the value. You can remove the Google Translate Key setting.
 
+**Adding the icon to an existing install:** do not fetch the template again. Select **Edit** on the
+container, switch on **Advanced View**, paste this into **Icon URL**, then select **Apply**. Your
+settings are kept.
+
+```
+https://raw.githubusercontent.com/AnotherAsian123/pocketwatch/main/icon.png
+```
+
 ## If something is wrong
 
 Open the container's **Logs**.
@@ -97,7 +107,8 @@ Open the container's **Logs**.
     DATA_DIR=. cargo run --release
 
 The artists and the spellings sellers use are in `src/artists.rs`. The words that tell hand-signed
-from printed are in `src/judge.rs`.
+from printed are in `src/judge.rs`. The icon is drawn in `icon.svg`; `icon.png` is the 256-pixel copy that
+Unraid shows.
 
 The marketplaces are read lightly and for personal use. Bunjang is read only through its Global site's
 pages, because the Korean data feed asks general crawlers to stay away.

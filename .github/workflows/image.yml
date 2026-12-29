@@ -3,7 +3,7 @@ name: Build image
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", ".github/workflows/check.yml"]
+    paths-ignore: ["**.md", "unraid-template.xml", ".github/workflows/check.yml"]
   workflow_dispatch:
 
 concurrency:

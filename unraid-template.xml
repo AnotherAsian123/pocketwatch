@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>pocketwatch</Name>
+  <Repository>ghcr.io/anotherasian123/pocketwatch:latest</Repository>
+  <Registry>https://github.com/AnotherAsian123/pocketwatch/pkgs/container/pocketwatch</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/AnotherAsian123/pocketwatch/issues</Support>
+  <Project>https://github.com/AnotherAsian123/pocketwatch</Project>
+  <Overview>
+    Pocketwatch watches Mercari Japan and Bunjang for signed K-pop polaroids and will advise you when to buy.
+
+    THIS VERSION is a connection test. It searches both marketplaces for Jihyo of TWICE once, writes what it found to the log, and stops. That is normal. Open the log: the last two lines say PASS or FAIL for each marketplace.
+
+    COMING NEXT
+    - Emails when a polaroid is listed or its price drops
+    - Hand-signed and printed signatures told apart
+    - Japanese and Korean listings shown in English
+    - A web page to view and correct each polaroid's details
+    - Buying advice based on past prices
+
+    This version needs no ports, folders or settings.
+  </Overview>
+  <Category>Tools: Status:Beta</Category>
+  <WebUI/>
+  <TemplateURL>https://raw.githubusercontent.com/AnotherAsian123/pocketwatch/main/unraid-template.xml</TemplateURL>
+  <Icon/>
+  <ExtraParams/>
+  <PostArgs/>
+</Container>

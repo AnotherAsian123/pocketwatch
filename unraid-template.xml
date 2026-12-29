@@ -25,7 +25,7 @@
   <Category>Tools: Status:Beta</Category>
   <WebUI/>
   <TemplateURL>https://raw.githubusercontent.com/AnotherAsian123/pocketwatch/main/unraid-template.xml</TemplateURL>
-  <Icon/>
+  <Icon>https://raw.githubusercontent.com/AnotherAsian123/pocketwatch/main/icon.png</Icon>
   <ExtraParams>--restart=unless-stopped</ExtraParams>
   <PostArgs/>
   <Config Name="Data" Target="/data" Default="/mnt/user/appdata/pocketwatch" Mode="rw" Description="Where the database is kept." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/pocketwatch</Config>

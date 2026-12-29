@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <title>Pocketwatch</title>
+  <!-- The polaroid -->
+  <rect x="82" y="116" width="348" height="376" rx="24" fill="#FFFDF7" stroke="#C9CCD2" stroke-width="6"/>
+  <rect x="112" y="150" width="288" height="196" rx="10" fill="#2E6F73"/>
+  <!-- Eyes and monocle -->
+  <circle cx="190" cy="256" r="27" fill="#FFFDF7"/>
+  <circle cx="322" cy="256" r="27" fill="#FFFDF7"/>
+  <circle cx="322" cy="256" r="52" stroke="#F0B843" stroke-width="16"/>
+  <path d="M368 284Q398 326 390 366" stroke="#F0B843" stroke-width="9" stroke-linecap="round"/>
+  <!-- The moustache, which is also the signature -->
+  <path transform="translate(0 -8)" d="M250 392C226 372 198 386 184 404C174 418 158 420 144 410C150 446 212 460 250 416C272 442 298 444 318 424C308 420 302 410 298 402C288 386 270 376 250 392Z" fill="#E4476B"/>
+  <path d="M300 414C336 420 344 382 364 382C386 384 380 430 340 448C300 464 226 456 164 470" stroke="#E4476B" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- The bowler hat -->
+  <path d="M132 150V112Q132 18 256 18T380 112V150Z" fill="#4F5B7C"/>
+  <path d="M132 114H380V150H132Z" fill="#E4476B"/>
+  <rect x="50" y="144" width="412" height="34" rx="17" fill="#4F5B7C"/>
+</svg>

@@ -16,6 +16,8 @@
 
     Each alert says whether the price is good, usual or high, judged against past sales of the same member's hand-signed polaroids. The daily summary also lists polaroids you were emailed about that have since sold or been taken down.
 
+    Prices are also shown in Australian dollars, as estimates of the cost with CommBank, PayPal, Wise, Revolut, and ING or Up. The emails suit phones, computers and dark mode.
+
     Mercari listings are translated into English by your own LocalAI server. Bunjang supplies its own English.
 
     TO START: fill in the SMTP settings and Email To below. A test email arrives when they work. The first look through both marketplaces is recorded without alerts.
@@ -43,5 +45,6 @@
   <Config Name="SMTP From" Target="SMTP_FROM" Default="" Mode="" Description="The sender address, if it differs from SMTP User." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Top Priority Minutes" Target="TOP_MINUTES" Default="15" Mode="" Description="Minutes between checks for the top-priority members. At least 5." Type="Variable" Display="advanced" Required="false" Mask="false">15</Config>
   <Config Name="Other Members Minutes" Target="OTHER_MINUTES" Default="30" Mode="" Description="Minutes between checks for everyone else. At least 5." Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
+  <Config Name="CommBank Fee" Target="COMMBANK_FEE" Default="3.5" Mode="" Description="Your CommBank card's fee on foreign purchases, in percent. Enter 0 if it has none." Type="Variable" Display="advanced" Required="false" Mask="false">3.5</Config>
   <Config Name="Daily Summary Hour" Target="DIGEST_HOUR" Default="8" Mode="" Description="The hour, 0 to 23 in your server's time zone, when the daily summary is sent." Type="Variable" Display="advanced" Required="false" Mask="false">8</Config>
 </Container>

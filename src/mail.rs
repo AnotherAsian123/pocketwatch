@@ -1,5 +1,10 @@
 //! Writes and sends the emails.
-use crate::{judge::Mark, store::Alert};
+use crate::{
+    baseline::{Verdict, ENOUGH},
+    judge::Mark,
+    store::{Alert, Gone},
+    Status,
+};
 use lettre::{
     message::{Mailbox, MultiPart},
     transport::smtp::authentication::Credentials,
@@ -55,8 +60,8 @@ impl Mailer {
         self.send(subject, text.to_string(), page(&format!("<p>{}</p>", escape(text).replace('\n', "<br>"))))
     }
 
-    pub fn send_alerts(&self, digest: bool, alerts: &[Alert]) -> Result<(), String> {
-        let (subject, text, html) = compose(digest, alerts);
+    pub fn send_alerts(&self, digest: bool, alerts: &[Alert], gone: &[Gone]) -> Result<(), String> {
+        let (subject, text, html) = compose(digest, alerts, gone);
         self.send(&subject, text, html)
     }
 }
@@ -73,15 +78,61 @@ fn money(amount: u64, currency: &str) -> String {
     format!("{sign}{}", grouped.join(","))
 }
 
-fn who(a: &Alert) -> String {
-    if a.members.is_empty() { format!("{} (member not stated)", a.group) } else { format!("{} {}", a.group, a.members) }
+fn who(group: &str, members: &str) -> String {
+    if members.is_empty() { format!("{group} (member not stated)") } else { format!("{group} {members}") }
+}
+
+/// How the price compares with past sales.
+fn check(a: &Alert) -> String {
+    let Some(b) = &a.baseline else {
+        return if a.members.is_empty() { String::new() } else { "Price check: none, as it shows more than one member".into() };
+    };
+    let money = |n| money(n, &a.currency);
+    let verdict = match b.verdict(a.price) {
+        Verdict::TooFewSales => format!("not enough sales to judge yet ({} of {ENOUGH} recorded)", b.sales),
+        Verdict::Suspicious => "far below the usual price, so make sure it is genuine".into(),
+        Verdict::Good => "good price".into(),
+        Verdict::Typical => "usual price".into(),
+        Verdict::High => "above the usual price".into(),
+    };
+    let genuine = if a.mark == Mark::Unclear && b.sales >= ENOUGH { ", if it is hand-signed" } else { "" };
+    let mut line = format!("Price check: {verdict}{genuine}.");
+    if b.sales >= ENOUGH {
+        line += &format!(" {} sold on {} in the past year, mostly for {} to {}, middle {}.", b.sales, a.site, money(b.low), money(b.high), money(b.middle));
+    }
+    if b.taken_down > 0 {
+        line += &format!(" {} more taken down unsold or sold elsewhere, last asking about {}.", b.taken_down, money(b.taken_down_middle));
+    }
+    line
+}
+
+/// For example "40 minutes", "5 hours" or "3 days".
+fn length(seconds: i64) -> String {
+    let (n, unit) = match seconds.max(0) / 60 {
+        m if m < 90 => (m.max(1), "minute"),
+        m if m < 48 * 60 => ((m + 30) / 60, "hour"),
+        m => ((m + 720) / 1440, "day"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+fn outcome(g: &Gone) -> String {
+    let price = money(g.price, &g.currency);
+    let what = if g.sold { format!("sold at {price}") } else { format!("taken down, last asking {price}") };
+    let when = if g.after > 0 { format!("within {} of the email", length(g.after)) } else { "before the email reached you".into() };
+    format!("{}: {what}, {when}", who(&g.group, &g.members))
 }
 
 fn change(a: &Alert) -> String {
     let now = money(a.price, &a.currency);
+    let over = match a.over {
+        Some(Status::Sold) => ", already sold",
+        Some(_) => ", already taken down",
+        None => "",
+    };
     match a.was {
-        Some(was) => format!("Price drop: {} to {now} ({}% less)", money(was, &a.currency), (was - a.price) * 100 / was),
-        None => format!("New: {now}"),
+        Some(was) => format!("Price drop: {} to {now} ({}% less){over}", money(was, &a.currency), (was - a.price) * 100 / was),
+        None => format!("New: {now}{over}"),
     }
 }
 
@@ -109,9 +160,10 @@ fn page(body: &str) -> String {
     format!("<html><body style=\"font-family:sans-serif;font-size:15px;line-height:1.45;max-width:640px\">{body}</body></html>")
 }
 
-pub fn compose(digest: bool, alerts: &[Alert]) -> (String, String, String) {
+pub fn compose(digest: bool, alerts: &[Alert], gone: &[Gone]) -> (String, String, String) {
     let subject = match alerts {
-        [a] if !digest => format!("{}: {}", who(a), change(a)),
+        [a] if !digest => format!("{}: {}", who(&a.group, &a.members), change(a)),
+        [] => format!("Daily summary: {} sold or taken down", gone.len()),
         _ => format!(
             "{}{} signed polaroid alerts: {} new, {} price drops",
             if digest { "Daily summary, " } else { "" },
@@ -125,7 +177,7 @@ pub fn compose(digest: bool, alerts: &[Alert]) -> (String, String, String) {
         let english = if a.title_en.is_empty() { String::new() } else { shorten(&a.title_en, 200) };
         let description = shorten(if a.description_en.is_empty() { &a.description } else { &a.description_en }, 500);
         let lines: Vec<String> =
-            [who(a), change(a), mark(a), english, a.title.clone(), a.site.clone(), description].into_iter().filter(|l| !l.is_empty()).collect();
+            [who(&a.group, &a.members), change(a), check(a), mark(a), english, a.title.clone(), a.site.clone(), description].into_iter().filter(|l| !l.is_empty()).collect();
         text += &format!("{}\n{}\n\n", lines.join("\n"), a.url);
 
         // Listing text and links come from strangers, so everything is escaped.
@@ -141,12 +193,23 @@ pub fn compose(digest: bool, alerts: &[Alert]) -> (String, String, String) {
             escape(&a.url)
         );
     }
+    if !gone.is_empty() {
+        const HEADING: &str = "Sold or taken down since you were emailed";
+        text += &format!("{HEADING}\n\n");
+        html += &format!("<h3>{HEADING}</h3>");
+        for g in gone {
+            let (outcome, title) = (outcome(g), shorten(&g.title, 120));
+            text += &format!("{outcome}\n{title}\n{}\n\n", g.url);
+            html += &format!("<p>{}<br><a href=\"{}\">{}</a></p>", escape(&outcome), escape(&g.url), escape(&title));
+        }
+    }
     (subject, text, page(&html))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::baseline::Baseline;
 
     fn alert() -> Alert {
         Alert {
@@ -165,6 +228,8 @@ mod tests {
             evidence: "直筆".into(),
             description: "".into(),
             description_en: "".into(),
+            baseline: Some(Baseline::new(vec![60000, 70000, 80000, 90000, 100000], vec![])),
+            over: None,
         }
     }
 
@@ -176,7 +241,7 @@ mod tests {
 
     #[test]
     fn writes_an_alert_and_escapes_it() {
-        let (subject, text, html) = compose(false, &[alert()]);
+        let (subject, text, html) = compose(false, &[alert()], &[]);
         assert_eq!(subject, "TWICE Jihyo: Price drop: ¥80,000 to ¥74,000 (7% less)");
         assert!(text.contains("Hand-signed, says the seller (直筆)"));
         assert!(html.contains("&lt;b&gt;ジヒョ") && !html.contains("<b>ジヒョ"));
@@ -185,6 +250,35 @@ mod tests {
     #[test]
     fn digest_subject_counts() {
         let new = Alert { was: None, ..alert() };
-        assert_eq!(compose(true, &[alert(), new]).0, "Daily summary, 2 signed polaroid alerts: 1 new, 1 price drops");
+        assert_eq!(compose(true, &[alert(), new], &[]).0, "Daily summary, 2 signed polaroid alerts: 1 new, 1 price drops");
+    }
+
+    #[test]
+    fn checks_the_price() {
+        let b = |sold: &[u64], down: &[u64]| Some(Baseline::new(sold.to_vec(), down.to_vec()));
+        assert_eq!(
+            check(&alert()),
+            "Price check: usual price. 5 sold on Mercari Japan in the past year, mostly for ¥70,000 to ¥90,000, middle ¥80,000."
+        );
+        let unclear = Alert { mark: Mark::Unclear, price: 65000, ..alert() };
+        assert!(check(&unclear).starts_with("Price check: good price, if it is hand-signed."));
+        assert_eq!(
+            check(&Alert { baseline: b(&[1], &[50000]), ..alert() }),
+            "Price check: not enough sales to judge yet (1 of 5 recorded). 1 more taken down unsold or sold elsewhere, last asking about ¥50,000."
+        );
+        assert_eq!(check(&Alert { baseline: None, members: "".into(), ..alert() }), "");
+    }
+
+    #[test]
+    fn says_what_has_gone() {
+        let gone = |sold, after| Gone {
+            id: 1, sold, price: 74000, currency: "JPY".into(), site: "Mercari Japan".into(), url: "https://x".into(),
+            title: "<i>".into(), group: "TWICE".into(), members: "Jihyo".into(), after,
+        };
+        assert_eq!(outcome(&gone(true, 2400)), "TWICE Jihyo: sold at ¥74,000, within 40 minutes of the email");
+        assert_eq!(outcome(&gone(false, 3 * 86400)), "TWICE Jihyo: taken down, last asking ¥74,000, within 3 days of the email");
+        let (subject, text, html) = compose(true, &[], &[gone(true, 1)]);
+        assert_eq!(subject, "Daily summary: 1 sold or taken down");
+        assert!(text.contains("within 1 minute of") && html.contains("&lt;i&gt;"));
     }
 }

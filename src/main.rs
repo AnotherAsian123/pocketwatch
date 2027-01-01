@@ -1,5 +1,6 @@
 //! Pocketwatch: watches Mercari Japan and Bunjang for signed K-pop polaroids and emails its owner.
 mod artists;
+mod baseline;
 mod bunjang;
 mod judge;
 mod mail;
@@ -27,6 +28,8 @@ pub enum Status {
     OnSale,
     Reserved,
     Sold,
+    /// Taken down without being marked sold. The seller may have sold elsewhere or given up.
+    Delisted,
     Unknown,
 }
 
@@ -36,9 +39,19 @@ impl Status {
             Status::OnSale => "on sale",
             Status::Reserved => "reserved",
             Status::Sold => "sold",
+            Status::Delisted => "delisted",
             Status::Unknown => "unknown",
         }
     }
+}
+
+/// What can change about a listing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct State {
+    pub price: u64,
+    pub status: Status,
+    /// When the seller's listing last changed, if the site says.
+    pub changed_at: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -53,6 +66,13 @@ pub struct Listing {
     pub status: Status,
     pub photo: String,
     pub listed_at: Option<i64>,
+    pub changed_at: Option<i64>,
+}
+
+impl Listing {
+    pub fn state(&self) -> State {
+        State { price: self.price, status: self.status, changed_at: self.changed_at }
+    }
 }
 
 const MINUTE: u64 = 60;
@@ -60,6 +80,9 @@ const MINUTE: u64 = 60;
 const SWEEP: Duration = Duration::from_secs(6 * 60 * MINUTE);
 /// A listing older than this that turns up late is recorded without an email.
 const NEW_FOR: i64 = 3 * 24 * 60 * 60;
+/// A listing that has been missing from the searches for this long is looked up. This allows for one
+/// full sweep, as older listings appear only in those.
+const MISSING_FOR: i64 = 7 * 60 * 60;
 /// After this many failures in a row a site is left alone for a while.
 const FAILURES: u32 = 3;
 const REST: Duration = Duration::from_secs(60 * MINUTE);
@@ -94,6 +117,8 @@ struct Watcher {
     store: Store,
     translator: Translator,
     mailer: Option<Mailer>,
+    /// The same as `MISSING_FOR`, in seconds, for a listing that is new or was emailed recently.
+    missing_for_new: i64,
     health: HashMap<&'static str, Health>,
 }
 
@@ -141,24 +166,29 @@ fn group_searches(sweep: bool) -> Vec<Search> {
 impl Watcher {
     fn run(&mut self, searches: &[Search]) {
         for s in searches {
-            let health = self.health.entry(s.site).or_default();
-            if health.rest_until.is_some_and(|t| Instant::now() < t) {
+            if self.resting(s.site) {
                 continue;
             }
             match self.search(s) {
-                Ok(()) => {
-                    if self.health.insert(s.site, Health::default()).is_some_and(|h| h.told) {
-                        self.tell(&format!("{} is answering again", s.site), "Pocketwatch can read it again and has carried on.");
-                    }
-                }
-                Err(e) => self.failed(s, &e),
+                Ok(()) => self.answered(s.site),
+                Err(e) => self.failed(s.site, &format!("search \"{}\"", s.words), &e),
             }
         }
     }
 
-    fn failed(&mut self, s: &Search, error: &str) {
-        println!("{}: search \"{}\" failed: {error}", s.site, s.words);
-        let h = self.health.entry(s.site).or_default();
+    fn resting(&self, site: &str) -> bool {
+        self.health.get(site).and_then(|h| h.rest_until).is_some_and(|t| Instant::now() < t)
+    }
+
+    fn answered(&mut self, site: &'static str) {
+        if self.health.insert(site, Health::default()).is_some_and(|h| h.told) {
+            self.tell(&format!("{site} is answering again"), "Pocketwatch can read it again and has carried on.");
+        }
+    }
+
+    fn failed(&mut self, site: &'static str, what: &str, error: &str) {
+        println!("{site}: {what} failed: {error}");
+        let h = self.health.entry(site).or_default();
         h.failures += 1;
         let since = *h.failing_since.get_or_insert_with(Instant::now);
         if h.failures < FAILURES {
@@ -166,12 +196,12 @@ impl Watcher {
         }
         h.failures = 0;
         h.rest_until = Some(Instant::now() + REST);
-        println!("{}: leaving it alone for an hour", s.site);
+        println!("{site}: leaving it alone for an hour");
         if !h.told && since.elapsed() >= TELL_AFTER {
             h.told = true;
             self.tell(
-                &format!("{} has stopped answering", s.site),
-                &format!("Pocketwatch has not been able to read {} for several hours. It will keep trying every hour.\nLast error: {error}", s.site),
+                &format!("{site} has stopped answering"),
+                &format!("Pocketwatch has not been able to read {site} for several hours. It will keep trying every hour.\nLast error: {error}"),
             );
         }
     }
@@ -207,7 +237,7 @@ impl Watcher {
     /// Records one search result. Returns whether it was added.
     fn take(&mut self, l: &Listing, first: bool) -> Result<bool, String> {
         let db = |e: rusqlite::Error| format!("database: {e}");
-        if self.store.update(l, now()).map_err(db)? {
+        if self.store.update(l.site, &l.id, l.state(), now()).map_err(db)? {
             return Ok(false);
         }
         if !judge::is_signed_polaroid(&l.title) || !artists::could_match(&l.title) || self.store.is_passed_over(l).map_err(db)? {
@@ -219,7 +249,7 @@ impl Watcher {
         };
         let (description, mut description_en) = match read {
             // Taken down since the search.
-            Err(e) if e.starts_with("HTTP 404") => {
+            Err(e) if web::is_gone(&e) => {
                 self.store.pass_over(l).map_err(db)?;
                 return Ok(false);
             }
@@ -246,16 +276,62 @@ impl Watcher {
         Ok(true)
     }
 
+    /// Looks up one listing that has dropped out of the searches, to learn whether it has sold or been
+    /// taken down. Returns whether there was one to do.
+    fn follow_up(&mut self) -> bool {
+        for site in [MERCARI, BUNJANG] {
+            if self.resting(site) {
+                continue;
+            }
+            match self.store.missing(site, now(), self.missing_for_new, MISSING_FOR, NEW_FOR) {
+                Ok(None) => {}
+                Ok(Some((id, last_price))) => {
+                    self.look_up(site, &id, last_price);
+                    return true;
+                }
+                Err(e) => println!("Could not look for missing listings: database: {e}"),
+            }
+        }
+        false
+    }
+
+    fn look_up(&mut self, site: &'static str, id: &str, last_price: u64) {
+        let read = match site {
+            MERCARI => self.mercari.state(&self.agent, id),
+            _ => bunjang::state(&self.agent, id).map(Some),
+        };
+        let state = match read {
+            Ok(state) => state,
+            Err(e) if web::is_gone(&e) => Some(State { price: last_price, status: Status::Delisted, changed_at: None }),
+            Err(e) => return self.failed(site, &format!("looking up {id}"), &e),
+        };
+        self.answered(site);
+        let Some(state) = state else { return };
+        if matches!(state.status, Status::Sold | Status::Delisted) {
+            println!("{site}: {id} has {} at {}", if state.status == Status::Sold { "sold" } else { "been taken down" }, state.price);
+        }
+        if let Err(e) = self.store.update(site, id, state, now()) {
+            println!("Could not save {id}: database: {e}");
+        }
+    }
+
     /// Sends waiting alerts. Any that fail stay waiting for the next try.
     fn send(&mut self, digest: bool) -> Result<(), String> {
         let alerts = self.store.waiting(!digest).map_err(|e| e.to_string())?;
-        // Many alerts at once are split so no email grows too long.
-        for batch in alerts.chunks(40) {
+        let gone = if digest { self.store.gone().map_err(|e| e.to_string())? } else { vec![] };
+        // Many alerts at once are split so no email grows too long. The last one says what has gone.
+        let mut batches: Vec<_> = alerts.chunks(40).map(|b| (b, &[][..])).collect();
+        match batches.last_mut() {
+            Some(last) => last.1 = &gone[..],
+            None if !gone.is_empty() => batches.push((&[], &gone[..])),
+            None => {}
+        }
+        for (batch, gone) in batches {
             match &self.mailer {
-                Some(m) => m.send_alerts(digest, batch)?,
-                None => println!("Email is not set up. {}", mail::compose(digest, batch).1),
+                Some(m) => m.send_alerts(digest, batch, gone)?,
+                None => println!("Email is not set up. {}", mail::compose(digest, batch, gone).1),
             }
-            self.store.mark_sent(batch, now()).map_err(|e| e.to_string())?;
+            self.store.mark_sent(batch, gone, now()).map_err(|e| e.to_string())?;
         }
         if !alerts.is_empty() {
             println!("{} alerts sent", alerts.len());
@@ -343,6 +419,8 @@ fn start() -> Result<(), String> {
         store,
         translator,
         mailer: mailer.map(|(m, _)| m),
+        // Long enough to have missed one check.
+        missing_for_new: (other_every.max(top_every).as_secs() + 5 * MINUTE) as i64,
         health: HashMap::new(),
     };
     let (mut top_due, mut other_due, mut sweep_due) = (Instant::now(), Instant::now(), Instant::now());
@@ -365,7 +443,7 @@ fn start() -> Result<(), String> {
         } else if let Some(s) = queue.pop_front() {
             w.run(&[s]);
             queue.is_empty()
-        } else if w.translate_one() {
+        } else if w.follow_up() || w.translate_one() {
             false
         } else {
             sleep(Duration::from_secs(20));
@@ -376,8 +454,8 @@ fn start() -> Result<(), String> {
             sleep(Duration::from_secs(MINUTE));
         }
         if finished {
-            if let Ok((hand, printed, unclear)) = w.store.counts() {
-                println!("{} Checked. Held: {hand} hand-signed, {printed} printed, {unclear} unclear", jiff::ZonedDateTime::now().strftime("%H:%M"));
+            if let Ok((hand, printed, unclear, sold, delisted)) = w.store.counts() {
+                println!("{} Checked. Held: {hand} hand-signed, {printed} printed, {unclear} unclear. Of these {sold} sold, {delisted} taken down", jiff::ZonedDateTime::now().strftime("%H:%M"));
             }
         }
         w.digest(digest_hour);

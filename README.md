@@ -15,15 +15,33 @@ price drops. It runs as one small container on Unraid.
 - **Hand-signed or printed:** each polaroid is marked hand-signed, printed or unclear, and the email
   shows the seller's words that decided it. Printed ones are recorded but not emailed. The mark
   repeats what the seller says; it is not proof.
-- **Price history:** every price and sale seen is kept, ready for the buying advice.
+- **Price check:** each alert says whether the price is good, usual or high for that member, judged
+  against past sales. See [How the price check works](#how-the-price-check-works).
+- **Sold or taken down:** a polaroid that disappears is looked up to learn whether it sold or was taken
+  down, and when. The daily summary lists the ones you had been emailed about, and how soon they went.
+- **Price history:** every price seen is kept.
 - **English:** Bunjang supplies its own English. Mercari titles and descriptions are translated by your
   own LocalAI server, so nothing is sent to an outside translation service. Alerts are translated
   before they are sent; everything else is translated in quiet moments.
 
+### How the price check works
+
+- It compares like with like: hand-signed polaroids of the same member on the same marketplace, sold in
+  the past year. Ones showing several members are left out.
+- A **good price** is among the cheapest quarter of those sales. **Above the usual price** is among the
+  dearest quarter. Everything between is the **usual price**.
+- Below 40% of the middle price, it warns you to make sure the polaroid is genuine.
+- It needs at least 5 sales to judge. Until then, the alert says how many it has.
+- A polaroid taken down has not always sold, so its last asking price is shown separately and never
+  counts as a sale.
+- Sale prices are the last listed prices. A discount agreed in private cannot be seen.
+- New and recently emailed polaroids are looked up within about an hour of disappearing. Older ones can
+  take about seven hours, or longer for business sellers on Mercari, whose pages do not show a sale.
+
 ## Coming next
 
 - A web page to view and correct each polaroid's artist, event and photos
-- Buying advice based on past prices
+- Advice on when a sale or price drop is likely
 
 ## Install on Unraid
 
@@ -81,6 +99,9 @@ template later on would clear the settings you have saved.
 change. If your LocalAI address differs, select **Edit** on the container, then **Add another Path, Port,
 Variable, Label or Device**, choose **Variable**, and enter `LOCALAI_URL` as the key and your address as
 the value. You can remove the Google Translate Key setting.
+
+**Coming from version 0.3:** nothing to do. Your records are kept, and sales already recorded count
+towards the price check.
 
 **Adding the icon to an existing install:** do not fetch the template again. Select **Edit** on the
 container, switch on **Advanced View**, paste this into **Icon URL**, then select **Apply**. Your

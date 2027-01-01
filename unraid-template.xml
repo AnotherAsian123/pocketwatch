@@ -14,13 +14,15 @@
 
     Each polaroid is marked hand-signed, printed or unclear, using the seller's own title and description. Printed ones are recorded but not emailed.
 
+    Each alert says whether the price is good, usual or high, judged against past sales of the same member's hand-signed polaroids. The daily summary also lists polaroids you were emailed about that have since sold or been taken down.
+
     Mercari listings are translated into English by your own LocalAI server. Bunjang supplies its own English.
 
     TO START: fill in the SMTP settings and Email To below. A test email arrives when they work. The first look through both marketplaces is recorded without alerts.
 
     COMING NEXT
     - A web page to view and correct each polaroid's details
-    - Buying advice based on past prices
+    - Advice on when a sale or price drop is likely
   </Overview>
   <Category>Tools: Status:Beta</Category>
   <WebUI/>

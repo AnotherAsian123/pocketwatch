@@ -1,6 +1,6 @@
 //! Mercari Japan search, using the same request its website makes.
 use crate::web::{number, read_json};
-use crate::{Listing, Status};
+use crate::{Listing, State, Status};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use serde_json::{json, Value};
@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 const ITEM_URL: &str = "https://api.mercari.jp/items/get";
+const SHOP_URL: &str = "https://jp.mercari.com/shops/product/";
 const SEARCH_URL: &str = "https://api.mercari.jp/v2/entities:search";
 
 pub struct Client {
@@ -80,6 +81,21 @@ impl Client {
         if !is_personal(id) {
             return Ok(String::new());
         }
+        let reply = self.item(agent, id)?;
+        Ok(reply["data"]["description"].as_str().ok_or("item has no description")?.to_string())
+    }
+
+    /// How a listing stands now. A business listing's page shows only whether it still exists,
+    /// so that gives nothing more; its sale is seen by searching sold listings.
+    pub fn state(&self, agent: &ureq::Agent, id: &str) -> Result<Option<State>, String> {
+        if is_personal(id) {
+            return parse_state(&self.item(agent, id)?).map(Some);
+        }
+        crate::web::pause();
+        crate::web::read_text(agent.get(format!("{SHOP_URL}{id}")).call()).map(|_| None)
+    }
+
+    fn item(&self, agent: &ureq::Agent, id: &str) -> Result<Value, String> {
         crate::web::pause();
         let response = agent
             .get(ITEM_URL)
@@ -87,9 +103,23 @@ impl Client {
             .header("DPoP", self.token("GET", ITEM_URL))
             .header("X-Platform", "web")
             .call();
-        let reply = read_json(response)?;
-        Ok(reply["data"]["description"].as_str().ok_or("item has no description")?.to_string())
+        read_json(response)
     }
+}
+
+fn parse_state(reply: &Value) -> Result<State, String> {
+    let item = &reply["data"];
+    Ok(State {
+        price: number(&item["price"]).ok_or("item has no price")?,
+        status: match item["status"].as_str().ok_or("item has no status")? {
+            "on_sale" => Status::OnSale,
+            "trading" | "sold_out" => Status::Sold,
+            // Paused or withdrawn by the seller, so nobody can buy it.
+            "stop" | "cancel" => Status::Delisted,
+            _ => Status::Unknown,
+        },
+        changed_at: number(&item["updated"]).map(|n| n as i64),
+    })
 }
 
 /// Personal listings are "m" and digits; business ones are a longer mixed code.
@@ -108,7 +138,7 @@ pub fn parse(v: &Value) -> Result<Vec<Listing>, String> {
                 url: if is_personal(&id) {
                     format!("https://jp.mercari.com/item/{id}")
                 } else {
-                    format!("https://jp.mercari.com/shops/product/{id}")
+                    format!("{SHOP_URL}{id}")
                 },
                 title: i["name"].as_str()?.to_string(),
                 title_en: String::new(),
@@ -117,13 +147,27 @@ pub fn parse(v: &Value) -> Result<Vec<Listing>, String> {
                 photo: i["thumbnails"][0].as_str().unwrap_or_default().to_string(),
                 status: match i["status"].as_str() {
                     Some("ITEM_STATUS_ON_SALE") => Status::OnSale,
-                    Some("ITEM_STATUS_TRADING") => Status::Reserved,
-                    Some("ITEM_STATUS_SOLD_OUT") => Status::Sold,
+                    // "Trading" is bought and paid for, and waiting to arrive.
+                    Some("ITEM_STATUS_TRADING" | "ITEM_STATUS_SOLD_OUT") => Status::Sold,
                     _ => Status::Unknown,
                 },
                 listed_at: number(&i["created"]).map(|n| n as i64),
+                changed_at: number(&i["updated"]).map(|n| n as i64),
                 id,
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_how_an_item_stands() {
+        let state = |status: &str| parse_state(&json!({"data": {"price": 5000, "status": status, "updated": 9}})).unwrap();
+        assert_eq!(state("trading"), State { price: 5000, status: Status::Sold, changed_at: Some(9) });
+        assert_eq!((state("on_sale").status, state("stop").status), (Status::OnSale, Status::Delisted));
+        assert!(parse_state(&json!({"data": {}})).is_err());
+    }
 }

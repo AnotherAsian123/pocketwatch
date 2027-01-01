@@ -5,12 +5,14 @@ mod bunjang;
 mod judge;
 mod mail;
 mod mercari;
+mod rates;
 mod store;
 mod translate;
 mod web;
 
 use artists::GROUPS;
 use judge::Mark;
+use rates::Rates;
 use mail::{Mailer, Settings};
 use std::{
     collections::{HashMap, VecDeque},
@@ -86,6 +88,8 @@ const MISSING_FOR: i64 = 7 * 60 * 60;
 /// After this many failures in a row a site is left alone for a while.
 const FAILURES: u32 = 3;
 const REST: Duration = Duration::from_secs(60 * MINUTE);
+/// The exchange rates change once a working day.
+const RATES_EVERY: Duration = Duration::from_secs(6 * 60 * MINUTE);
 /// The owner is told once a site has failed for this long.
 const TELL_AFTER: Duration = Duration::from_secs(6 * 60 * MINUTE);
 
@@ -120,6 +124,9 @@ struct Watcher {
     /// The same as `MISSING_FOR`, in seconds, for a listing that is new or was emailed recently.
     missing_for_new: i64,
     health: HashMap<&'static str, Health>,
+    rates: Option<Rates>,
+    commbank_fee: f64,
+    rates_due: Instant,
 }
 
 fn setting(name: &str, default: &str) -> String {
@@ -129,6 +136,12 @@ fn setting(name: &str, default: &str) -> String {
 fn number_setting(name: &str, default: u64, least: u64, most: u64) -> Result<u64, String> {
     let v = setting(name, &default.to_string());
     v.parse().ok().filter(|n| (least..=most).contains(n)).ok_or(format!("{name} must be a number from {least} to {most}, not {v}"))
+}
+
+/// CommBank's fee on foreign purchases, in percent. Some of its cards charge none.
+fn commbank_fee() -> Result<f64, String> {
+    let v = setting("COMMBANK_FEE", "3.5");
+    v.trim_end_matches('%').trim().parse().ok().filter(|n| (0.0..=10.0).contains(n)).ok_or(format!("COMMBANK_FEE must be a percentage from 0 to 10, not {v}"))
 }
 
 fn now() -> i64 {
@@ -315,21 +328,47 @@ impl Watcher {
         }
     }
 
+    /// Fetches the exchange rates when due. The last ones are kept in the database, for when that fails.
+    fn refresh_rates(&mut self) {
+        if Instant::now() < self.rates_due {
+            return;
+        }
+        match Rates::fetch(&self.agent) {
+            Ok(text) => {
+                self.store.set_note("rates", &text);
+                self.rates_due = Instant::now() + RATES_EVERY;
+            }
+            Err(e) => {
+                println!("Exchange rates: {e}. Trying again in an hour");
+                self.rates_due = Instant::now() + REST;
+            }
+        }
+        let held = self.store.note("rates").and_then(|text| Rates::read(&text, self.commbank_fee)).filter(|r| r.is_usable(now()));
+        if held != self.rates {
+            match &held {
+                Some(r) => println!("Exchange rates for {}: ¥10,000 is about A${}, ₩100,000 about A${}, with CommBank", r.day, r.commbank(10_000, "JPY").unwrap_or(0), r.commbank(100_000, "KRW").unwrap_or(0)),
+                None => println!("No recent exchange rates, so prices are shown in yen and won only"),
+            }
+        }
+        self.rates = held;
+    }
+
     /// Sends waiting alerts. Any that fail stay waiting for the next try.
     fn send(&mut self, digest: bool) -> Result<(), String> {
         let alerts = self.store.waiting(!digest).map_err(|e| e.to_string())?;
         let gone = if digest { self.store.gone().map_err(|e| e.to_string())? } else { vec![] };
         // Many alerts at once are split so no email grows too long. The last one says what has gone.
-        let mut batches: Vec<_> = alerts.chunks(40).map(|b| (b, &[][..])).collect();
-        match batches.last_mut() {
-            Some(last) => last.1 = &gone[..],
-            None if !gone.is_empty() => batches.push((&[], &gone[..])),
-            None => {}
+        let mut batches: Vec<_> = alerts.chunks(mail::per_email(digest)).map(|b| (b, &[][..])).collect();
+        let mut gone = gone.chunks(mail::GONE_PER_EMAIL);
+        if let Some(last) = batches.last_mut() {
+            last.1 = gone.next().unwrap_or_default();
         }
+        batches.extend(gone.map(|g| (&[][..], g)));
+        let rates = self.rates.as_ref();
         for (batch, gone) in batches {
             match &self.mailer {
-                Some(m) => m.send_alerts(digest, batch, gone)?,
-                None => println!("Email is not set up. {}", mail::compose(digest, batch, gone).1),
+                Some(m) => m.send_alerts(digest, batch, gone, rates)?,
+                None => println!("Email is not set up. {}", mail::compose(digest, batch, gone, rates).1),
             }
             self.store.mark_sent(batch, gone, now()).map_err(|e| e.to_string())?;
         }
@@ -387,6 +426,7 @@ fn mailer() -> Result<Option<(Mailer, String)>, String> {
 fn start() -> Result<(), String> {
     let top_every = Duration::from_secs(number_setting("TOP_MINUTES", 15, 5, 1440)? * MINUTE);
     let other_every = Duration::from_secs(number_setting("OTHER_MINUTES", 30, 5, 1440)? * MINUTE);
+    let commbank_fee = commbank_fee()?;
     let digest_hour = number_setting("DIGEST_HOUR", 8, 0, 23)?;
     let mailer = mailer()?;
     let folder = setting("DATA_DIR", "/data");
@@ -422,11 +462,15 @@ fn start() -> Result<(), String> {
         // Long enough to have missed one check.
         missing_for_new: (other_every.max(top_every).as_secs() + 5 * MINUTE) as i64,
         health: HashMap::new(),
+        rates: None,
+        commbank_fee,
+        rates_due: Instant::now(),
     };
     let (mut top_due, mut other_due, mut sweep_due) = (Instant::now(), Instant::now(), Instant::now());
     // Group searches wait here and run one at a time, so that a long sweep never holds up the top priority.
     let mut queue = VecDeque::new();
     loop {
+        w.refresh_rates();
         let t = Instant::now();
         if t >= other_due && queue.is_empty() {
             let sweep = t >= sweep_due;
